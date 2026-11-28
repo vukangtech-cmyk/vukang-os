@@ -3,6 +3,7 @@
 #define VK_DB_INTERNAL_H
 #include <stdint.h>
 #include <stdbool.h>
+#include "btree.h"
 
 /* ---------- lexer ---------- */
 typedef enum { TK_END, TK_IDENT, TK_NUMBER, TK_STRING, TK_SYMBOL } tok_type_t;
@@ -37,7 +38,10 @@ typedef struct {
     table_hdr_t hdr;
     uint8_t    *rows;      /* nslots * row_size bytes; byte 0 of each row = valid flag */
     uint32_t    capacity;  /* slots allocated in memory */
+    btree_t    *pk_idx;    /* in-RAM B-tree on the first PRIMARY KEY column (db/storage.c) */
+    uint8_t     pk_state;  /* IDX_UNBUILT / IDX_READY / IDX_OFF */
 } table_t;
+enum { IDX_UNBUILT = 0, IDX_READY = 1, IDX_OFF = 2 };
 
 table_t *tbl_open(const char *name);                /* cached load */
 table_t *tbl_create(const char *name, column_t *cols, int ncols);
@@ -52,6 +56,13 @@ int      col_index(table_t *t, const char *name);
 uint32_t col_offset(table_t *t, int c);
 int      col_type(table_t *t, int c);
 extern bool db_in_txn;
+
+/* ---------- primary-key index (derived data, rebuilt from the rows on demand) ---------- */
+int  tbl_pk_col(table_t *t);                                   /* first PRIMARY KEY column, or -1 */
+int  idx_lookup(table_t *t, const void *key, uint32_t *slot);  /* 1 found, 0 absent, -1 no index: scan instead */
+void idx_add(table_t *t, uint32_t slot);                       /* call after the row at slot holds its key */
+void idx_del(table_t *t, uint32_t slot);                       /* call BEFORE the row at slot is changed or removed */
+void idx_drop(table_t *t);                                     /* forget the index (slots moved, table discarded) */
 
 /* ---------- write-ahead log (db/wal.c) ---------- */
 #define WAL_FILE   ".wal"

@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.3.1] "Ngorongoro" - 2026-11-28
+Toleo la kasi: B-tree index kwa PRIMARY KEY. Maelezo kamili: [docs/BTREE.md](docs/BTREE.md).
+
+### Imeongezwa
+- **B-tree index** (`db/btree.c`, `db/btree.h`): `SELECT/UPDATE/DELETE ... WHERE <pk> = x` sasa ni O(log n) badala ya kupitia rows zote; ukaguzi wa PRIMARY KEY wa `INSERT`/`UPDATE` pia. `SELECT` inaonyesha `[index]` pale index imetumika
+- Index ni data inayotokana na rows (haina muundo wa disk): inajengwa upya mezani ikipakiwa, kwa hiyo WAL na recovery havibadiliki
+- `scripts/btree_test.c` na `make test-btree`: B-tree peke yake kwenye host (AddressSanitizer + UBSan), operesheni za kubahatisha dhidi ya model, na kushindwa kwa kumbukumbu kunakoigizwa
+- `scripts/index_test.py` na `make test-index` (checks 35): kila jibu la index lazima lilingane na scan kamili (kuingiza, kufuta, kubadilisha key, ROLLBACK, COMMIT, reboot, TEXT key, jedwali bila PRIMARY KEY, na mfululizo wa kubahatisha dhidi ya model)
+
+### Imebadilika
+- TEXT inayopakiwa kutoka disk sasa inajazwa sifuri baada ya NUL, ili maandishi yanayolingana yawe na byte zinazolingana
+- Maswali ya range (`>`, `<`) na ya column isiyo key bado yanapitia rows zote
+
 ## [0.3.0] "Ngorongoro" - 2026-11-18
 Toleo la kwanza la v0.3.0: Write-Ahead Log. B-tree, historia ya amri, folda na JOIN zinakuja kwenye v0.3.x/v0.4.
 

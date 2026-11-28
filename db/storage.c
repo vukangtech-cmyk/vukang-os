@@ -47,11 +47,62 @@ uint8_t *tbl_new_row(table_t *t) {
     return r;
 }
 
+/* ---------- primary-key index ----------
+ * The B-tree maps key -> slot. It is only a cache of what the rows say, so
+ * any doubt (out of memory, duplicate keys found in loaded data, slots
+ * renumbered by a commit) simply drops it; the engine then scans the rows
+ * as before and the index is rebuilt on the next lookup. */
+int tbl_pk_col(table_t *t) {
+    for (uint32_t c = 0; c < t->hdr.ncols; c++) if (t->hdr.cols[c].type & COL_PK) return (int)c;
+    return -1;
+}
+static int pk_cmp(void *ctx, uint32_t slot, const void *key) {
+    table_t *t = ctx;
+    int c = tbl_pk_col(t);
+    const uint8_t *p = tbl_row(t, slot) + col_offset(t, c);
+    if (col_type(t, c) == COL_INT) { int a = *(const int *)p, b = *(const int *)key; return a < b ? -1 : a > b; }
+    return memcmp(p, key, DB_TEXT_LEN);
+}
+void idx_drop(table_t *t) {
+    if (t->pk_idx) bt_free(t->pk_idx);
+    t->pk_idx = 0; t->pk_state = IDX_UNBUILT;
+}
+static void idx_off(table_t *t) { idx_drop(t); t->pk_state = IDX_OFF; }
+static btree_t *idx_get(table_t *t) {
+    if (t->pk_state == IDX_READY) return t->pk_idx;
+    if (t->pk_state == IDX_OFF) return 0;
+    int c = tbl_pk_col(t);
+    if (c < 0) { t->pk_state = IDX_OFF; return 0; }
+    btree_t *b = bt_new(pk_cmp, t);
+    if (!b) { t->pk_state = IDX_OFF; return 0; }
+    uint32_t off = col_offset(t, c);
+    for (uint32_t s = 0; s < t->hdr.nslots; s++) {
+        uint8_t *r = tbl_row(t, s);
+        if (!r[0]) continue;
+        if (bt_insert(b, r + off, s) != 1) { bt_free(b); t->pk_state = IDX_OFF; return 0; }   /* duplicate key on disk, or no memory */
+    }
+    t->pk_idx = b; t->pk_state = IDX_READY;
+    return b;
+}
+int idx_lookup(table_t *t, const void *key, uint32_t *slot) {
+    btree_t *b = idx_get(t);
+    if (!b) return -1;
+    return bt_find(b, key, slot) ? 1 : 0;
+}
+void idx_add(table_t *t, uint32_t slot) {
+    if (t->pk_state != IDX_READY) return;
+    if (bt_insert(t->pk_idx, tbl_row(t, slot) + col_offset(t, tbl_pk_col(t)), slot) != 1) idx_off(t);
+}
+void idx_del(table_t *t, uint32_t slot) {
+    if (t->pk_state != IDX_READY) return;
+    if (!bt_remove(t->pk_idx, tbl_row(t, slot) + col_offset(t, tbl_pk_col(t)))) idx_off(t);
+}
+
 static table_t *slot_for(const char *name) {
     for (int i = 0; i < DB_MAX_TABLES; i++) if (cache[i].used && strcmp(cache[i].name, name) == 0) return &cache[i];
     for (int i = 0; i < DB_MAX_TABLES; i++) if (!cache[i].used) return &cache[i];
     for (int i = 0; i < DB_MAX_TABLES; i++)                /* evict a clean table */
-        if (!cache[i].dirty) { kfree(cache[i].rows); memset(&cache[i], 0, sizeof cache[i]); return &cache[i]; }
+        if (!cache[i].dirty) { idx_drop(&cache[i]); kfree(cache[i].rows); memset(&cache[i], 0, sizeof cache[i]); return &cache[i]; }
     return 0;
 }
 
@@ -92,7 +143,11 @@ table_t *tbl_open(const char *raw) {
         if (r[0] != 1) { r[0] = 0; continue; }
         t->hdr.nlive++;
         for (uint32_t c = 0; c < t->hdr.ncols; c++)
-            if (col_type(t, c) == COL_TEXT) r[col_offset(t, c) + DB_TEXT_LEN - 1] = 0;
+            if (col_type(t, c) == COL_TEXT) {            /* NUL-terminate and zero the tail, so equal text is equal bytes */
+                char *tx = (char *)r + col_offset(t, c);
+                tx[DB_TEXT_LEN - 1] = 0;
+                for (uint32_t k = strlen(tx) + 1; k < DB_TEXT_LEN; k++) tx[k] = 0;
+            }
     }
     t->used = true; t->on_disk = true;
     return t;
@@ -134,8 +189,10 @@ static bool tbl_image(table_t *t, uint8_t **img, uint32_t *sz, uint32_t *live_ou
 
 /* RAM takes over the compacted layout that is now (or will be) on disk. */
 static void tbl_adopt(table_t *t, const uint8_t *img, uint32_t live, bool applied) {
+    bool renumbered = t->hdr.nslots != live;     /* dead slots squeezed out: row numbers change */
     memcpy(t->rows, img + sizeof(table_hdr_t), live * t->hdr.row_size);
     t->hdr.nslots = live; t->hdr.nlive = live;
+    if (renumbered) idx_drop(t);    /* the index is rebuilt on its next use */
     t->on_disk = true;
     t->dirty = !applied;            /* WAL_PENDING: still has to reach the table file */
 }
@@ -156,6 +213,7 @@ bool tbl_flush(table_t *t) {
  * disk, so memory can never disagree with what is actually stored. */
 void tbl_discard(table_t *t) {
     if (!t || !t->used) return;
+    idx_drop(t);
     kfree(t->rows);
     memset(t, 0, sizeof *t);
 }
@@ -163,7 +221,7 @@ void tbl_discard(table_t *t) {
 bool tbl_drop(const char *raw) {
     char name[DB_NAME_LEN], fn[40]; lower(name, raw);
     for (int i = 0; i < DB_MAX_TABLES; i++)
-        if (cache[i].used && strcmp(cache[i].name, name) == 0) { kfree(cache[i].rows); memset(&cache[i], 0, sizeof cache[i]); }
+        if (cache[i].used && strcmp(cache[i].name, name) == 0) { idx_drop(&cache[i]); kfree(cache[i].rows); memset(&cache[i], 0, sizeof cache[i]); }
     fname(fn, name);
     return vkfs_delete(fn);
 }

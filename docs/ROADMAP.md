@@ -20,7 +20,7 @@ Kernel, GDT/IDT/TSS, paging, heap, scheduler, syscalls, ring 3, drivers 7, VKFS,
 - [ ] `fork` / `exec` / `wait`
 - [ ] libc ndogo + syscalls za faili (open/read/write/close)
 - [ ] Folda (directories) kwenye VKFS
-- [ ] B-tree index kwa PRIMARY KEY (utafutaji wa O(log n))
+- [x] v0.3.1: B-tree index kwa PRIMARY KEY (utafutaji wa `WHERE id = x` kwa O(log n), `db/btree.c`, `docs/BTREE.md`, checks 1.29M za host + 35 za kernel)
 - [ ] JOIN ya tables mbili
 - [x] Write-Ahead Log (WAL): data salama hata umeme ukikatika (`db/wal.c`, `docs/WAL.md`, checks 41)
 - [ ] Aina mpya: FLOAT, DATE, TEXT ndefu

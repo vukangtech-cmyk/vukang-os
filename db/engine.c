@@ -80,6 +80,29 @@ static bool row_matches(table_t *t, uint8_t *row) {
     return true;
 }
 
+/* Which slots can possibly match? Normally all of them. A condition
+ * "<primary key> = value" lets the B-tree answer in O(log n): the range then
+ * holds just that one slot (or nothing). The other conditions are still
+ * checked by row_matches(), so the result is identical to a full scan. */
+static int idx_used;
+static void scan_range(table_t *t, uint32_t *lo, uint32_t *hi) {
+    *lo = 0; *hi = t->hdr.nslots; idx_used = 0;
+    int pc = tbl_pk_col(t);
+    if (pc < 0) return;
+    for (int i = 0; i < nconds; i++) {
+        if (conds[i].col != pc || strcmp(conds[i].op, "=")) continue;
+        uint8_t key[DB_TEXT_LEN]; uint32_t s;
+        memset(key, 0, sizeof key);
+        if (col_type(t, pc) == COL_INT) *(int *)key = conds[i].num;
+        else strncpy((char *)key, conds[i].str, DB_TEXT_LEN - 1);
+        int r = idx_lookup(t, key, &s);
+        if (r < 0) return;                       /* no index available: scan */
+        idx_used = 1;
+        if (r) { *lo = s; *hi = s + 1; } else { *lo = *hi = 0; }
+        return;
+    }
+}
+
 /* ---------- auto-commit helper ---------- */
 /* In auto-commit mode a failed write discards the cached table so it is
  * reloaded from disk: memory never holds changes the disk does not have. */
@@ -130,6 +153,11 @@ static int st_drop(void) {
 
 static int pk_conflict(table_t *t, uint8_t *self, int col, uint8_t *val) {
     uint32_t off = col_offset(t, col), sz = col_type(t, col) == COL_INT ? 4 : DB_TEXT_LEN;
+    if (col == tbl_pk_col(t)) {                  /* indexed: O(log n) */
+        uint32_t found;
+        int r = idx_lookup(t, val, &found);
+        if (r >= 0) return r == 1 && tbl_row(t, found) != self;
+    }
     for (uint32_t s = 0; s < t->hdr.nslots; s++) {
         uint8_t *r = tbl_row(t, s);
         if (r[0] && r != self && memcmp(r + off, val, sz) == 0) return 1;
@@ -145,7 +173,7 @@ static int pk_conflict(table_t *t, uint8_t *self, int col, uint8_t *val) {
 static void undo_rows(table_t *t, const uint32_t *added, int n) {
     for (int k = 0; k < n; k++) {
         uint8_t *r = tbl_row(t, added[k]);
-        if (r[0]) { r[0] = 0; t->hdr.nlive--; }
+        if (r[0]) { idx_del(t, added[k]); r[0] = 0; t->hdr.nlive--; }
     }
 }
 
@@ -167,7 +195,8 @@ static int insert_tuples(table_t *t, uint32_t *added, int *count) {
         uint8_t *row = tbl_new_row(t);
         if (!row) ERR("out of memory");
         memcpy(row, tmp, t->hdr.row_size);
-        added[(*count)++] = (uint32_t)(row - t->rows) / t->hdr.row_size;
+        added[*count] = (uint32_t)(row - t->rows) / t->hdr.row_size;
+        idx_add(t, added[(*count)++]);
     } while (accept_sym(','));
     return 0;
 }
@@ -238,8 +267,10 @@ static int st_select(void) {
     /* collect matching rows */
     uint32_t *idx = kmalloc((t->hdr.nslots + 1) * sizeof(uint32_t));
     if (!idx) ERR("out of memory");
-    uint32_t m = 0;
-    for (uint32_t s = 0; s < t->hdr.nslots; s++) if (row_matches(t, tbl_row(t, s))) idx[m++] = s;
+    uint32_t m = 0, lo, hi;
+    scan_range(t, &lo, &hi);
+    int used_index = idx_used;
+    for (uint32_t s = lo; s < hi; s++) if (row_matches(t, tbl_row(t, s))) idx[m++] = s;
 
     if (agg) {
         int count = 0, sum = 0, mn = 0, mx = 0;
@@ -291,7 +322,7 @@ static int st_select(void) {
         console_putc('\n');
     }
     print_line(w, nsel);
-    kprintf("%u row(s)%s\n", m, db_in_txn ? "  [in transaction]" : "");
+    kprintf("%u row(s)%s%s\n", m, used_index ? "  [index]" : "", db_in_txn ? "  [in transaction]" : "");
     kfree(idx);
     return 0;
 }
@@ -315,8 +346,9 @@ static int st_update(void) {
     if (parse_where(t)) return -1;
 
     /* Pass 1 - check: nothing is modified until every rule holds. */
-    uint32_t matches = 0; uint8_t *only = 0;
-    for (uint32_t s = 0; s < t->hdr.nslots; s++)
+    uint32_t matches = 0, lo, hi; uint8_t *only = 0;
+    scan_range(t, &lo, &hi);
+    for (uint32_t s = lo; s < hi; s++)
         if (row_matches(t, tbl_row(t, s))) { matches++; only = tbl_row(t, s); }
     for (int i = 0; i < ns && matches; i++) {
         if (!(t->hdr.cols[scol[i]].type & COL_PK)) continue;
@@ -330,15 +362,18 @@ static int st_update(void) {
     }
 
     /* Pass 2 - apply. */
-    int n = 0;
-    for (uint32_t s = 0; s < t->hdr.nslots; s++) {
+    int n = 0, pkcol = tbl_pk_col(t), pkset = 0;
+    for (int i = 0; i < ns; i++) if (scol[i] == pkcol) pkset = 1;
+    for (uint32_t s = lo; s < hi; s++) {
         uint8_t *r = tbl_row(t, s);
         if (!row_matches(t, r)) continue;
+        if (pkset) idx_del(t, s);                /* old key leaves the index before the row changes */
         for (int i = 0; i < ns; i++) {
             uint8_t *p = r + col_offset(t, scol[i]);
             if (col_type(t, scol[i]) == COL_INT) *(int *)p = sval[i].num;
             else { memset(p, 0, DB_TEXT_LEN); strncpy((char *)p, sval[i].text, DB_TEXT_LEN - 1); }
         }
+        if (pkset) idx_add(t, s);
         n++;
     }
     if (n && done_write(t)) return -1;
@@ -353,9 +388,11 @@ static int st_delete(void) {
     if (!t) ERR("no such table '%s'", name);
     if (parse_where(t)) return -1;
     int n = 0;
-    for (uint32_t s = 0; s < t->hdr.nslots; s++) {
+    uint32_t lo, hi;
+    scan_range(t, &lo, &hi);
+    for (uint32_t s = lo; s < hi; s++) {
         uint8_t *r = tbl_row(t, s);
-        if (row_matches(t, r)) { r[0] = 0; t->hdr.nlive--; n++; }
+        if (row_matches(t, r)) { idx_del(t, s); r[0] = 0; t->hdr.nlive--; n++; }
     }
     if (n && done_write(t)) return -1;
     kprintf("%d row(s) deleted.\n", n);

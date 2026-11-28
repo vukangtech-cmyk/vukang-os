@@ -28,14 +28,17 @@ USER_ELFS  := $(patsubst %,$(BUILD)/user/%.elf,$(USER_PROGS))
 PROG_ASM   := $(BUILD)/user/programs.asm
 OBJ        += $(BUILD)/user/programs.asm.o
 
-.PHONY: all iso run run-serial disk clean test test-integrity test-wal splash font versions run-version run-serial-version iso-version test-version clean-versions
+.PHONY: all iso run run-serial disk clean test test-integrity test-wal test-btree test-index splash font versions run-version run-serial-version iso-version test-version clean-versions
 
 all: $(KERNEL)
 
 $(BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
 	@echo "  CC   $<"
-	@$(CC) $(CFLAGS) -c $< -o $@
+	@$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
+
+# header dependencies (.d files written by -MMD): editing a .h rebuilds every .c that includes it
+-include $(OBJ:.o=.d)
 
 $(BUILD)/%.asm.o: %.asm
 	@mkdir -p $(dir $@)
@@ -107,6 +110,16 @@ test-integrity: all
 # Power-cut tests for the write-ahead log (walcrash 1-5, multi-table COMMIT, full disk)
 test-wal: all
 	@python3 scripts/wal_test.py build/vukang.kernel
+
+# B-tree on the host (no kernel, no QEMU): random operations vs a model, with address/UB sanitizers
+test-btree:
+	@mkdir -p $(BUILD)
+	@gcc -DBT_HOST -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=undefined -Wall -Wextra -o $(BUILD)/btree_test scripts/btree_test.c db/btree.c
+	@$(BUILD)/btree_test
+
+# primary-key index inside the real kernel (QEMU): answers must equal a full scan
+test-index: all
+	@python3 scripts/index_test.py build/vukang.kernel
 
 # Any released version side by side (scripts/version.sh), e.g.
 #   make versions                 list tags
