@@ -144,6 +144,6 @@ Jedwali la amri (`commands[]`): kila amri ina jina, maelezo na function. Kuongez
 - 32-bit, CPU moja (hakuna SMP bado).
 - Programu za ELF zimewekwa ndani ya kernel image. Kuzipakia kutoka VKFS, `fork`/`exec` na syscalls za faili ni kazi ya v0.3.
 - Hakuna NX bit (inahitaji PAE) wala ASLR.
-- VukangDB: aina INT na TEXT (herufi 31), columns 8, hakuna JOIN bado; PRIMARY KEY ina B-tree index (v0.3.1, RAM tu, `docs/BTREE.md`) na COMMIT inalindwa na write-ahead log (v0.3.0, `docs/WAL.md`).
+- VukangDB: aina INT na TEXT (herufi 31), columns 8; UNIQUE, FOREIGN KEY (RESTRICT) na INNER JOIN ya tables mbili (v0.3.2, `docs/CONSTRAINTS.md`); PRIMARY KEY ina B-tree index (v0.3.1, RAM tu, `docs/BTREE.md`) na COMMIT inalindwa na write-ahead log (v0.3.0, `docs/WAL.md`).
 
 Haya yote yako kwenye [ROADMAP](ROADMAP.md).

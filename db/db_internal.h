@@ -19,6 +19,9 @@ int lex(const char *sql, token_t *out, int max, char *err);
 #define DB_MAX_TABLES 16
 enum { COL_INT = 1, COL_TEXT = 2 };
 #define COL_PK 0x80
+#define COL_UQ 0x40                 /* UNIQUE (v0.3.2); the type itself is (type & COL_TYPE_MASK) */
+#define COL_TYPE_MASK 0x3F
+#define DB_MAX_FKS 4
 
 typedef struct {
     char    name[DB_NAME_LEN];
@@ -26,14 +29,27 @@ typedef struct {
     uint8_t pad[3];
 } __attribute__((packed)) column_t;
 
+/* FOREIGN KEY (v0.3.2), stored in what used to be zeroed padding of the header:
+ * a table written by v0.3.1 reads as "no foreign keys". */
+typedef struct {
+    uint8_t col;                       /* local column holding the reference */
+    uint8_t pad[3];
+    char    ref_table[DB_NAME_LEN];    /* lower case */
+    char    ref_col[DB_NAME_LEN];
+} __attribute__((packed)) fk_t;
+
 typedef struct {
     uint32_t magic, version, ncols, nslots, nlive, row_size, reserved[2];
     column_t cols[DB_MAX_COLS];
-    uint8_t  pad[512 - 32 - DB_MAX_COLS * 28];
+    uint8_t  nfk, fkpad[3];
+    fk_t     fks[DB_MAX_FKS];
+    uint8_t  pad[512 - 32 - DB_MAX_COLS * 28 - 4 - DB_MAX_FKS * 52];
 } __attribute__((packed)) table_hdr_t;
+_Static_assert(sizeof(fk_t) == 52, "fk_t size");
+_Static_assert(sizeof(table_hdr_t) == 512, "table header must stay 512 bytes");
 
 typedef struct {
-    bool        used, dirty, on_disk;
+    bool        used, dirty, on_disk, pin;   /* pin: not evicted from the cache during this statement */
     char        name[DB_NAME_LEN];
     table_hdr_t hdr;
     uint8_t    *rows;      /* nslots * row_size bytes; byte 0 of each row = valid flag */
@@ -48,6 +64,9 @@ table_t *tbl_create(const char *name, column_t *cols, int ncols);
 bool     tbl_flush(table_t *t);
 void     tbl_discard(table_t *t);              /* drop cached copy, reload from disk */
 bool     tbl_drop(const char *name);
+void     tbl_pin(table_t *t);                  /* keep t in the cache until tbl_unpin_all() */
+void     tbl_unpin_all(void);
+int      tbl_names(char (*out)[DB_NAME_LEN], int max);   /* every table: on disk or only in the cache */
 void     tbl_rollback(void);
 bool     tbl_commit(void);
 uint8_t *tbl_row(table_t *t, uint32_t slot);

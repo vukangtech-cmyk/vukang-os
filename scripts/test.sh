@@ -8,3 +8,4 @@ python3 scripts/integrity_test.py build/vukang.kernel
 python3 scripts/wal_test.py build/vukang.kernel
 make -s test-btree
 python3 scripts/index_test.py build/vukang.kernel
+python3 scripts/join_test.py build/vukang.kernel

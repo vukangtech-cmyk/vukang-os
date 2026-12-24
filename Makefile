@@ -28,7 +28,7 @@ USER_ELFS  := $(patsubst %,$(BUILD)/user/%.elf,$(USER_PROGS))
 PROG_ASM   := $(BUILD)/user/programs.asm
 OBJ        += $(BUILD)/user/programs.asm.o
 
-.PHONY: all iso run run-serial disk clean test test-integrity test-wal test-btree test-index splash font versions run-version run-serial-version iso-version test-version clean-versions
+.PHONY: all iso run run-serial disk clean test test-integrity test-wal test-btree test-index test-join splash font versions run-version run-serial-version iso-version test-version clean-versions
 
 all: $(KERNEL)
 
@@ -120,6 +120,10 @@ test-btree:
 # primary-key index inside the real kernel (QEMU): answers must equal a full scan
 test-index: all
 	@python3 scripts/index_test.py build/vukang.kernel
+
+# UNIQUE, FOREIGN KEY (RESTRICT) and JOIN inside the real kernel (QEMU)
+test-join: all
+	@python3 scripts/join_test.py build/vukang.kernel
 
 # Any released version side by side (scripts/version.sh), e.g.
 #   make versions                 list tags

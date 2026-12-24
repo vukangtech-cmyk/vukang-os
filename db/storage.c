@@ -15,7 +15,7 @@ bool db_in_txn;
 static void fname(char *out, const char *name) { ksnprintf(out, 40, "%s.tbl", name); }
 static void lower(char *d, const char *s) { int i = 0; for (; s[i] && i < DB_NAME_LEN - 1; i++) d[i] = tolower(s[i]); d[i] = 0; }
 
-int col_type(table_t *t, int c) { return t->hdr.cols[c].type & 0x7F; }
+int col_type(table_t *t, int c) { return t->hdr.cols[c].type & COL_TYPE_MASK; }
 uint32_t col_offset(table_t *t, int c) {
     uint32_t off = 1;
     for (int i = 0; i < c; i++) off += col_type(t, i) == COL_INT ? 4 : DB_TEXT_LEN;
@@ -102,7 +102,7 @@ static table_t *slot_for(const char *name) {
     for (int i = 0; i < DB_MAX_TABLES; i++) if (cache[i].used && strcmp(cache[i].name, name) == 0) return &cache[i];
     for (int i = 0; i < DB_MAX_TABLES; i++) if (!cache[i].used) return &cache[i];
     for (int i = 0; i < DB_MAX_TABLES; i++)                /* evict a clean table */
-        if (!cache[i].dirty) { idx_drop(&cache[i]); kfree(cache[i].rows); memset(&cache[i], 0, sizeof cache[i]); return &cache[i]; }
+        if (!cache[i].dirty && !cache[i].pin) { idx_drop(&cache[i]); kfree(cache[i].rows); memset(&cache[i], 0, sizeof cache[i]); return &cache[i]; }
     return 0;
 }
 
@@ -123,8 +123,14 @@ table_t *tbl_open(const char *raw) {
     bool ok = t->hdr.magic == DB_MAGIC && t->hdr.ncols >= 1 && t->hdr.ncols <= DB_MAX_COLS;
     for (uint32_t c = 0; ok && c < t->hdr.ncols; c++) {
         t->hdr.cols[c].name[DB_NAME_LEN - 1] = 0;
-        int ty = t->hdr.cols[c].type & 0x7F;
+        int ty = t->hdr.cols[c].type & COL_TYPE_MASK;
         ok = t->hdr.cols[c].name[0] && (ty == COL_INT || ty == COL_TEXT);
+    }
+    if (ok && t->hdr.nfk > DB_MAX_FKS) ok = false;
+    for (uint32_t f = 0; ok && f < t->hdr.nfk; f++) {
+        fk_t *k = &t->hdr.fks[f];
+        k->ref_table[DB_NAME_LEN - 1] = 0; k->ref_col[DB_NAME_LEN - 1] = 0;
+        ok = k->col < t->hdr.ncols && k->ref_table[0] && k->ref_col[0];
     }
     if (!ok || t->hdr.row_size != col_offset(t, t->hdr.ncols)) {
         kfree(buf); memset(t, 0, sizeof *t);
@@ -252,4 +258,32 @@ bool tbl_commit(void) {
 void tbl_rollback(void) {
     for (int i = 0; i < DB_MAX_TABLES; i++)
         if (cache[i].used && cache[i].dirty) tbl_discard(&cache[i]);
+}
+
+/* ---------- statement-scoped pinning and table listing (v0.3.2) ---------- */
+void tbl_pin(table_t *t) { if (t) t->pin = true; }
+void tbl_unpin_all(void) { for (int i = 0; i < DB_MAX_TABLES; i++) cache[i].pin = false; }
+
+/* Names of all tables: the .tbl files on disk plus tables that exist only in
+ * the cache (CREATE TABLE inside an open transaction). */
+int tbl_names(char (*out)[DB_NAME_LEN], int max) {
+    int n = 0;
+    vkfs_entry_t *e = kmalloc(sizeof(vkfs_entry_t) * VKFS_MAX_FILES);
+    if (e) {
+        int cnt = vkfs_list(e, VKFS_MAX_FILES);
+        for (int i = 0; i < cnt && n < max; i++)
+            if (str_endswith(e[i].name, ".tbl")) {
+                int l = strlen(e[i].name) - 4;
+                if (l <= 0 || l >= DB_NAME_LEN) continue;
+                memcpy(out[n], e[i].name, l); out[n][l] = 0; n++;
+            }
+        kfree(e);
+    }
+    for (int i = 0; i < DB_MAX_TABLES && n < max; i++) {
+        if (!cache[i].used) continue;
+        bool seen = false;
+        for (int k = 0; k < n; k++) if (!strcmp(out[k], cache[i].name)) seen = true;
+        if (!seen) { strcpy(out[n], cache[i].name); n++; }
+    }
+    return n;
 }

@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.3.2] "Ngorongoro" - 2026-12-24
+Toleo la uhusiano wa data: UNIQUE, FOREIGN KEY na JOIN ya tables mbili. Maelezo kamili: [docs/CONSTRAINTS.md](docs/CONSTRAINTS.md).
+
+### Imeongezwa
+- **UNIQUE** kwenye column yoyote (`email TEXT UNIQUE`); INSERT/UPDATE zinazorudia thamani zinakataliwa na hakuna kinachobadilika
+- **FOREIGN KEY ... REFERENCES parent(col)** (hadi 4 kwa table) yenye sheria ya **RESTRICT**: child bila parent, DELETE/UPDATE ya parent inayorejelewa na DROP ya table inayorejelewa vinakataliwa. Inafanya kazi ndani ya transactions. Imehifadhiwa kwenye padding ya header ya table, kwa hiyo tables za v0.3.1 zinasomeka bila mabadiliko
+- **INNER JOIN** ya tables mbili: `SELECT ... FROM a [INNER] JOIN b ON a.x = b.y [WHERE] [ORDER BY] [LIMIT]`, pamoja na `COUNT/SUM/AVG/MIN/MAX`; B-tree inatumika ikiwa column ya `ON` ya upande wa pili ni PRIMARY KEY; kikomo cha rows 4096 kinaripotiwa kama kosa
+- Majina ya `table.column`, `_` kwenye majina, `DESCRIBE` inaonyesha UNIQUE na FOREIGN KEY
+- `scripts/join_test.py` na `make test-join` (checks 75): UNIQUE, FOREIGN KEY/RESTRICT, transactions, reboot, JOIN, na JOIN 40 za kubahatisha dhidi ya model ya Python
+
+### Imebadilika
+- Tables zinazotumika na statement zinafungwa kwenye cache (`tbl_pin`) hadi mwisho wake, ili cache isiondoe table inayotumika
+- Kernel ya v0.3.1 inakataa (kwa usalama) table yenye UNIQUE; FOREIGN KEY pekee zinapuuzwa nayo
+
+### Mipaka
+- JOIN: tables mbili, hakuna self-join, alias, LEFT/RIGHT JOIN; FOREIGN KEY: RESTRICT tu, hakuna self-reference
+
 ## [0.3.1] "Ngorongoro" - 2026-11-28
 Toleo la kasi: B-tree index kwa PRIMARY KEY. Maelezo kamili: [docs/BTREE.md](docs/BTREE.md).
 
